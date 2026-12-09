@@ -1,6 +1,6 @@
 local _ = require("gettext")
 return {
-    version     = "1.1.1",
+    version     = "1.1.2",
     fullname    = _("Nine Men's Morris"),
     description = _("Nine Men's Morris — form mills and take pieces, against the AI or a friend."),
 }
