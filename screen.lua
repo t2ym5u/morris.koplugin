@@ -99,6 +99,10 @@ function MorrisScreen:buildLayout()
             { text = self:_diffLabel(),      callback = function() self:openDifficultyMenu() end },
             { text = self:_playersLabel(),   callback = function() self:openPlayersMenu() end },
         }
+        -- Only on the human's turn against the AI, right after "New game".
+        if self:canSuggest() then
+            table.insert(items, 2, { text = _("Suggest a move"), callback = function() self:onSuggest() end })
+        end
         if self:_players() == 1 then
             items[#items + 1] = { text = self:_colorLabel(),
                                   callback = function() self:openColorMenu() end }
@@ -177,8 +181,18 @@ end
 
 -- What the widget marks: the selected piece and where it can go, or the
 -- pieces that may be taken after a mill. Nothing during the AI's turn.
+-- A suggested turn uses the same marks: the piece to move, where it goes,
+-- and the piece its mill takes.
 function MorrisScreen:_highlight()
     if self:_isAITurn() or self.ai_pending then return {} end
+    local sug = self.suggestion
+    if sug then
+        return {
+            selected  = sug.from > 0 and sug.from or nil,
+            targets   = { [sug.to] = true },
+            removable = sug.rem and { [sug.rem] = true } or nil,
+        }
+    end
     local b = self.board
     if b.pending then return { removable = toSet(b:removablePoints()) } end
     if self.selected then
@@ -194,6 +208,8 @@ end
 function MorrisScreen:onPointTap(pt)
     local b = self.board
     if b.status ~= "playing" or self.ai_pending or self:_isAITurn() then return end
+    -- Any tap starts the human's own turn: the suggestion goes.
+    self:clearSuggestion()
     local phase = b:phase()
 
     if phase == "remove" then
@@ -276,6 +292,8 @@ end
 -- turn again. A mill awaiting its removal is undone as a whole.
 function MorrisScreen:onUndo()
     if self.ai_pending then return end
+    self:cancelScheduled()  -- a suggestion still being worked out
+    self:clearSuggestion()
     local b = self.board
     if not b:canUndo() then
         self:updateStatus(_("Nothing to undo."))
@@ -292,8 +310,55 @@ function MorrisScreen:onUndo()
     if self:_isAITurn() then self:triggerAI() end
 end
 
+-- ---------------------------------------------------------------------------
+-- Suggest a move (1-player mode, on the human's turn)
+--
+-- The engine searches for the human's side at the Hard level (no noise,
+-- the same CPU-time budget), so a suggestion never takes longer than the
+-- AI's own Hard move. Deferred like the AI's move; the widget marks the
+-- whole turn (piece, destination, piece taken) without playing it, and the
+-- next tap, undo or new game clears it. Not offered halfway through a turn
+-- (a mill waiting for its removal).
+-- ---------------------------------------------------------------------------
+
+function MorrisScreen:canSuggest()
+    local b = self.board
+    return self:_players() == 1 and b.status == "playing" and not b.pending
+        and not self.ai_pending and b.turn == self:_humanColor()
+        and #b:legalMoves() > 0
+end
+
+-- Drops the mark and any suggestion still being worked out.
+function MorrisScreen:clearSuggestion()
+    self._suggest_seq = (self._suggest_seq or 0) + 1
+    self.suggestion = nil
+end
+
+function MorrisScreen:onSuggest()
+    if not self:canSuggest() then return end
+    self:clearSuggestion()
+    self.selected = nil
+    local seq = self._suggest_seq
+    self:updateStatus(_("Thinking…"))
+    self:schedule(0.05, function()
+        if seq == self._suggest_seq then self:showSuggestion() end
+    end)
+end
+
+function MorrisScreen:findSuggestion()
+    local mv = self.board:getAIMove("hard")
+    return mv and { from = mv.from, to = mv.to, rem = mv.rem }
+end
+
+function MorrisScreen:showSuggestion()
+    local move = self:canSuggest() and self:findSuggestion()
+    if move then self.suggestion = move end
+    self:updateStatus()
+end
+
 function MorrisScreen:onNewGame()
     self:cancelScheduled()  -- an AI move still pending belongs to the old game
+    self:clearSuggestion()
     self.ai_pending = false
     self.board:reset()
     self.selected = nil
@@ -352,6 +417,8 @@ function MorrisScreen:_countText()
 end
 
 function MorrisScreen:updateStatus(msg)
+    -- Any action clears the suggestion first, so this lasts until the next one.
+    if not msg and self.suggestion then msg = _("Suggested move highlighted") end
     local status
     if msg then
         status = msg
@@ -395,6 +462,7 @@ function MorrisScreen:openPlayersMenu()
         },
         current_id = self:_players(),
         on_select  = function(id)
+            self:clearSuggestion()
             self.plugin:saveSetting("players", id)
             self.selected = nil
             self.board_widget:refresh()
